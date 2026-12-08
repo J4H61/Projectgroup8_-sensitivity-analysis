@@ -31,8 +31,8 @@ def _layout(fig: go.Figure, xtitle: str, ytitle: str) -> go.Figure:
 
 
 # --------------------------------------------------------------------------- Lösungsraum
-def _halfplanes(m: LPModel, box: float):
-    """Alle Restriktionen als a·x <= b (inkl. Schranken und Zeichenbox)."""
+def _halfplanes(m: LPModel, view: tuple[float, float, float, float] | None = None):
+    """Alle Restriktionen als a·x <= b (inkl. Variablenschranken und optional Zeichenfenster)."""
     x, y = (v.name for v in m.variables)
     hp = []
     for c in m.constraints:
@@ -44,12 +44,18 @@ def _halfplanes(m: LPModel, box: float):
     for j, v in enumerate(m.variables):
         e = np.eye(2)[j]
         hp.append((-e, -v.low))
-        hp.append((e, v.up if v.up is not None else box))
+        if v.up is not None:
+            hp.append((e, v.up))
+    if view is not None:
+        x0, x1, y0, y1 = view
+        hp += [(np.array([-1.0, 0]), -x0), (np.array([1.0, 0]), x1),
+               (np.array([0, -1.0]), -y0), (np.array([0, 1.0]), y1)]
     return hp
 
 
-def feasible_polygon(m: LPModel, box: float) -> np.ndarray:
-    hp = _halfplanes(m, box)
+def feasible_polygon(m: LPModel, view: tuple[float, float, float, float]) -> np.ndarray:
+    """Ecken des zulässigen Bereichs, geschnitten mit dem Fenster `view` = (x0, x1, y0, y1)."""
+    hp = _halfplanes(m, view)
     pts = []
     for (a1, b1), (a2, b2) in itertools.combinations(hp, 2):
         A = np.vstack([a1, a2])
@@ -66,59 +72,83 @@ def feasible_polygon(m: LPModel, box: float) -> np.ndarray:
     return pts[order]
 
 
-def _box(m: LPModel, sols: list[Solution]) -> float:
-    """Zeichenbereich: zulässiger Bereich + Optimum mit etwas Rand."""
-    intercepts = [abs(c.rhs / a) for c in m.constraints for a in c.coefs.values() if a]
-    big = 10 * max(intercepts + [1.0])
-    poly = feasible_polygon(m, big)
-    pts = [abs(s.values[v.name]) for s in sols for v in m.variables]
-    if len(poly) and poly.max() < big * 0.999:        # beschränkter Bereich
-        pts += list(np.abs(poly).ravel())
-    else:                                             # unbeschränkt: an Achsenabschnitten orientieren
-        pts += intercepts
-    return 1.25 * max(pts + [1.0])
+def _view(models: list[LPModel], sols: list[Solution]) -> tuple[tuple[float, float, float, float], bool]:
+    """Zeichenfenster (x0, x1, y0, y1) und ob der zulässige Bereich darin vollständig liegt.
+
+    Negative Untergrenzen werden berücksichtigt. Ist der Bereich unbeschränkt, orientiert sich das
+    Fenster an Achsenabschnitten, Schranken und Optimum, und `bounded` ist False.
+    """
+    m0 = models[0]
+    x, y = (v.name for v in m0.variables)
+    scale = [abs(c.rhs / a) for m in models for c in m.constraints for a in c.coefs.values() if a]
+    scale += [abs(v.low) for m in models for v in m.variables]
+    scale += [abs(v.up) for m in models for v in m.variables if v.up is not None]
+    big = 10 * max(scale + [1.0])
+    xs, ys, bounded = [0.0], [0.0], True
+    for m in models:
+        poly = feasible_polygon(m, (-big, big, -big, big))
+        if len(poly) and np.abs(poly).max() < 0.999 * big:
+            xs += list(poly[:, 0]); ys += list(poly[:, 1])
+        else:
+            bounded = False
+            xs += [m.var(x).low] + [c.rhs / c.coefs[x] for c in m.constraints if c.coefs.get(x)]
+            ys += [m.var(y).low] + [c.rhs / c.coefs[y] for c in m.constraints if c.coefs.get(y)]
+    xs += [s.values[x] for s in sols]
+    ys += [s.values[y] for s in sols]
+    xs = [v for v in xs if abs(v) < big]
+    ys = [v for v in ys if abs(v) < big]
+    px = 0.15 * max(max(xs) - min(xs), 1.0)
+    py = 0.15 * max(max(ys) - min(ys), 1.0)
+    return (min(xs) - px, max(xs) + px, min(ys) - py, max(ys) + py), bounded
 
 
-def _constraint_lines(fig, m: LPModel, lim: float, color: str, dash: str, show_names: bool):
+def _segment(a: float, b: float, rhs: float, view) -> tuple[np.ndarray, np.ndarray] | None:
+    """Sichtbares Stück der Geraden a·x + b·y = rhs im Fenster."""
+    x0, x1, y0, y1 = view
+    if abs(b) > 1e-12:
+        px = np.linspace(x0, x1, 401)
+        py = (rhs - a * px) / b
+    elif abs(a) > 1e-12:
+        py = np.linspace(y0, y1, 401)
+        px = np.full_like(py, rhs / a)
+    else:
+        return None
+    ok = (px >= x0) & (px <= x1) & (py >= y0) & (py <= y1)
+    return (px[ok], py[ok]) if ok.sum() >= 2 else None
+
+
+def _constraint_lines(fig, m: LPModel, view, color: str, show_names: bool):
     x, y = (v.name for v in m.variables)
-    t = np.array([0.0, lim])
     for c in m.constraints:
         a, b = c.coefs.get(x, 0.0), c.coefs.get(y, 0.0)
-        if abs(b) > 1e-12:
-            xs, ys = t, (c.rhs - a * t) / b
-        elif abs(a) > 1e-12:
-            xs, ys = np.array([c.rhs / a] * 2), t
-        else:
+        seg = _segment(a, b, c.rhs, view)
+        if seg is None:
             continue
+        px, py = seg
         fig.add_trace(go.Scatter(
-            x=xs, y=ys, mode="lines", line=dict(color=color, width=1.5, dash=dash),
-            name=c.name, showlegend=False, hovertemplate=f"{c.name}: {a:g}·{x} + {b:g}·{y} {c.sense} {c.rhs:g}<extra></extra>"))
+            x=[px[0], px[-1]], y=[py[0], py[-1]], mode="lines", line=dict(color=color, width=1.5),
+            name=c.name, showlegend=False,
+            hovertemplate=f"{c.name}: {a:g}·{x} + {b:g}·{y} {c.sense} {c.rhs:g}<extra></extra>"))
         if show_names:
-            # Name in die Mitte des sichtbaren Linienstücks setzen
-            tt = np.linspace(0, lim, 401)
-            if abs(b) > 1e-12:
-                px, py = tt, (c.rhs - a * tt) / b
-            else:
-                px, py = np.full_like(tt, c.rhs / a), tt
-            ok = (px >= 0) & (px <= lim) & (py >= 0) & (py <= lim)
-            if ok.any():
-                k = np.flatnonzero(ok)[int(ok.sum() * 0.7)]
-                fig.add_annotation(x=px[k], y=py[k], text=c.name, showarrow=False,
-                                   font=dict(color=MUTED, size=12), bgcolor="rgba(255,255,255,0.8)")
+            k = int(len(px) * 0.7)
+            fig.add_annotation(x=px[k], y=py[k], text=c.name, showarrow=False,
+                               font=dict(color=MUTED, size=12), bgcolor="rgba(255,255,255,0.8)")
 
 
-def _iso_line(fig, m: LPModel, sol: Solution, lim: float, color: str, name: str):
+def _iso_line(fig, m: LPModel, sol: Solution, view, color: str, name: str):
     x, y = (v.name for v in m.variables)
-    cx, cy = m.var(x).obj_coef, m.var(y).obj_coef
-    t = np.array([0.0, lim])
-    if abs(cy) > 1e-12:
-        xs, ys = t, (sol.objective - cx * t) / cy
-    elif abs(cx) > 1e-12:
-        xs, ys = np.array([sol.objective / cx] * 2), t
-    else:
+    seg = _segment(m.var(x).obj_coef, m.var(y).obj_coef, sol.objective, view)
+    if seg is None:
         return
-    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=color, width=2, dash="dot"),
-                             name=name, hovertemplate=f"{name}: z = {sol.objective:,.4g}<extra></extra>"))
+    px, py = seg
+    fig.add_trace(go.Scatter(x=[px[0], px[-1]], y=[py[0], py[-1]], mode="lines",
+                             line=dict(color=color, width=2, dash="dot"), name=name,
+                             hovertemplate=f"{name}: z = {sol.objective:,.4g}<extra></extra>"))
+
+
+def _polygon_trace(poly: np.ndarray, fill: str, line: dict, name: str) -> go.Scatter:
+    return go.Scatter(x=np.append(poly[:, 0], poly[0, 0]), y=np.append(poly[:, 1], poly[0, 1]),
+                      fill="toself", fillcolor=fill, mode="lines", line=line, name=name, hoverinfo="skip")
 
 
 def feasible_region_plot(m: LPModel, base: Solution,
@@ -127,53 +157,54 @@ def feasible_region_plot(m: LPModel, base: Solution,
     if len(m.variables) != 2:
         raise ValueError("Lösungsraum-Graph gibt es nur für genau 2 Variablen.")
     x, y = (v.name for v in m.variables)
-    lim = _box(m, [base])
-    if m_new is not None:
-        lim = max(lim, _box(m_new, [new] if new else []))
+    models = [m] + ([m_new] if m_new is not None else [])
+    view, bounded = _view(models, [base] + ([new] if new is not None else []))
     fig = go.Figure()
 
-    poly = feasible_polygon(m, lim)
+    poly = feasible_polygon(m, view)
     if len(poly):
-        fig.add_trace(go.Scatter(x=np.append(poly[:, 0], poly[0, 0]), y=np.append(poly[:, 1], poly[0, 1]),
-                                 fill="toself", fillcolor=REGION, mode="lines", line=dict(color=BASE, width=0),
-                                 name="zulässiger Bereich", hoverinfo="skip"))
-    _constraint_lines(fig, m, lim, MUTED, "solid", show_names=True)
-    _iso_line(fig, m, base, lim, BASE, "Zielfunktion (Baseline)")
+        fig.add_trace(_polygon_trace(poly, REGION, dict(color=BASE, width=0), "zulässiger Bereich"))
+    _constraint_lines(fig, m, view, MUTED, show_names=True)
+    _iso_line(fig, m, base, view, BASE, "Zielfunktion (Baseline)")
 
     if m_new is not None:
-        poly2 = feasible_polygon(m_new, lim)
+        poly2 = feasible_polygon(m_new, view)
         if len(poly2):
-            fig.add_trace(go.Scatter(x=np.append(poly2[:, 0], poly2[0, 0]), y=np.append(poly2[:, 1], poly2[0, 1]),
-                                     fill="toself", fillcolor=REGION_NEW, mode="lines", line=dict(color=SCEN, width=1.5, dash="dash"),
-                                     name="zulässiger Bereich (Szenario)", hoverinfo="skip"))
+            fig.add_trace(_polygon_trace(poly2, REGION_NEW, dict(color=SCEN, width=1.5, dash="dash"),
+                                         "zulässiger Bereich (Szenario)"))
         if new is not None:
-            _iso_line(fig, m_new, new, lim, SCEN, "Zielfunktion (Szenario)")
+            _iso_line(fig, m_new, new, view, SCEN, "Zielfunktion (Szenario)")
 
-    fig.add_trace(go.Scatter(
-        x=[base.values[x]], y=[base.values[y]], mode="markers",
-        marker=dict(size=13, color=BASE, line=dict(color="white", width=2)),
-        name="Optimum (Baseline)",
-        hovertemplate=f"{x} = %{{x:,.4g}}<br>{y} = %{{y:,.4g}}<br>z = {base.objective:,.4g}<extra>Baseline</extra>"))
-    if new is not None:
+    for sol, color, label in ((base, BASE, "Baseline"), (new, SCEN, "Szenario")):
+        if sol is None:
+            continue
         fig.add_trace(go.Scatter(
-            x=[new.values[x]], y=[new.values[y]], mode="markers",
-            marker=dict(size=13, color=SCEN, line=dict(color="white", width=2)),
-            name="Optimum (Szenario)",
-            hovertemplate=f"{x} = %{{x:,.4g}}<br>{y} = %{{y:,.4g}}<br>z = {new.objective:,.4g}<extra>Szenario</extra>"))
+            x=[sol.values[x]], y=[sol.values[y]], mode="markers",
+            marker=dict(size=13, color=color, line=dict(color="white", width=2)), name=f"Optimum ({label})",
+            hovertemplate=f"{x} = %{{x:,.4g}}<br>{y} = %{{y:,.4g}}<br>z = {sol.objective:,.4g}<extra>{label}</extra>"))
+
+    if not bounded:
+        fig.add_annotation(xref="paper", yref="paper", x=1, y=0, xanchor="right", yanchor="bottom",
+                           text="Zulässiger Bereich ist unbeschränkt und wird am Rand abgeschnitten dargestellt.",
+                           showarrow=False, font=dict(color=MUTED, size=11), bgcolor="rgba(255,255,255,0.85)")
 
     _layout(fig, x, y)
-    fig.update_xaxes(range=[min(0, m.var(x).low), lim])
-    fig.update_yaxes(range=[min(0, m.var(y).low), lim])
+    fig.update_xaxes(range=[view[0], view[1]])
+    fig.update_yaxes(range=[view[2], view[3]])
     return fig
 
 
 # --------------------------------------------------------------------------- Sensitivitätskurve
 def curve_plot(df: pd.DataFrame, label: str, current: float, base_value: float,
-               lo: float, hi: float, base_obj: float) -> go.Figure:
-    """z*(Parameter): stückweise linear, Knicke an den Intervallgrenzen."""
+               lo: float | None, hi: float | None, base_obj: float, scen_obj: float | None) -> go.Figure:
+    """z*(Parameter): stückweise linear, Knicke an den Intervallgrenzen.
+
+    `scen_obj` ist der exakt neu berechnete Zielwert des Szenarios (nicht aus der Stichprobe interpoliert).
+    None = Szenario nicht lösbar.
+    """
     fig = go.Figure()
     for bound, name in ((lo, "untere Grenze"), (hi, "obere Grenze")):
-        if math.isfinite(bound):
+        if bound is not None and math.isfinite(bound):
             fig.add_vline(x=bound, line=dict(color=MUTED, width=1, dash="dash"),
                           annotation_text=f"{name}: {bound:,.4g}", annotation_font_color=MUTED)
     fig.add_trace(go.Scatter(x=df["value"], y=df["objective"], mode="lines", line=dict(color=BASE, width=2),
@@ -181,10 +212,27 @@ def curve_plot(df: pd.DataFrame, label: str, current: float, base_value: float,
                              hovertemplate=f"{label} = %{{x:,.4g}}<br>z* = %{{y:,.4g}}<extra></extra>"))
     fig.add_trace(go.Scatter(x=[base_value], y=[base_obj], mode="markers",
                              marker=dict(size=11, color=BASE, line=dict(color="white", width=2)), name="Baseline"))
-    row = df.iloc[(df["value"] - current).abs().argsort()[:1]]
-    fig.add_trace(go.Scatter(x=[current], y=row["objective"], mode="markers",
-                             marker=dict(size=13, color=SCEN, line=dict(color="white", width=2)), name="Szenario"))
+    if scen_obj is not None:
+        fig.add_trace(go.Scatter(x=[current], y=[scen_obj], mode="markers",
+                                 marker=dict(size=13, color=SCEN, line=dict(color="white", width=2)), name="Szenario",
+                                 hovertemplate=f"{label} = %{{x:,.4g}}<br>z* = %{{y:,.4g}}<extra>Szenario</extra>"))
+    else:
+        fig.add_vline(x=current, line=dict(color=SCEN, width=2), annotation_text="Szenario: nicht lösbar",
+                      annotation_font_color=SCEN)
     return _layout(fig, label, "optimaler Zielwert z*")
+
+
+def objective_change_plot(base_obj: float, scen_obj: float | None, predicted: float) -> go.Figure:
+    """Zielwert Baseline, Prognose und tatsächlich neu gelöst als Balken nebeneinander."""
+    names = ["Baseline", "Prognose", "neu gelöst"]
+    vals = [base_obj, base_obj + predicted, scen_obj]
+    colors = [BASE, MUTED, SCEN]
+    fig = go.Figure(go.Bar(x=names, y=[v if v is not None else 0 for v in vals], marker_color=colors,
+                           text=["nicht lösbar" if v is None else f"{v:,.4g}" for v in vals], textposition="outside",
+                           hovertemplate="%{x}: %{y:,.4g}<extra></extra>", showlegend=False))
+    _layout(fig, "", "Zielfunktionswert z*")
+    fig.update_layout(height=300)
+    return fig
 
 
 # --------------------------------------------------------------------------- Balken

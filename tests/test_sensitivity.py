@@ -107,5 +107,60 @@ def test_plots_laufen(load):
     m2 = sa.apply_delta(m, "labour", "rhs", 700)
     assert viz.feasible_region_plot(m, base, m2, solve(m2)).data
     df = sa.curve(m, "labour", "rhs", np.linspace(-1000, 1000, 21))
-    assert viz.curve_plot(df, "labour", 3900, 3200, 2500, 4500, base.objective).data
+    fig = viz.curve_plot(df, "labour", 3950, 3200, 2500, 4500, base.objective, 572.5)
+    # Szenariopunkt ist der exakt berechnete Wert, nicht der nächste Stichprobenpunkt
+    assert fig.data[-1].y[0] == pytest.approx(572.5)
+    assert viz.curve_plot(df, "labour", 3950, 3200, None, None, base.objective, None).data
     assert viz.bars_plot(base, None).data
+    assert viz.objective_change_plot(535, 570, 35).data
+
+
+def test_degeneration_wird_erkannt():
+    """Bei Degeneration sind Schattenpreise einseitig: Die App darf sich weder auf das Intervall
+    noch auf 'außerhalb = falsch' verlassen, sondern muss Prognose und Neu-Lösen vergleichen."""
+    from lp_model import Constraint, LPModel, Variable
+    m = LPModel("deg", "max", [Variable("x", 1.0)],
+                [Constraint("A", {"x": 1}, "<=", 2), Constraint("B", {"x": 2}, "<=", 4)])
+    base, rng = solve(m), sa.ranges(m)
+    assert sa.is_degenerate(m, base)
+    results = [sa.scenario(m, base, rng, n, "rhs", d) for n in ("A", "B") for d in (-0.5, 0.5, 3.0)]
+    # es gibt Fälle, in denen Intervall und tatsächliches Ergebnis nicht zusammenpassen
+    assert any(r.in_range != r.prediction_matches for r in results)
+
+
+def test_nicht_degeneriert(load):
+    m = load("schokolade")
+    assert not sa.is_degenerate(m, solve(m))
+
+
+def test_szenario_ohne_intervalle():
+    from lp_model import LPModel
+    import json, pathlib
+    m = LPModel.load(pathlib.Path(__file__).parents[1] / "datasets" / "schokolade.json")
+    base = solve(m)
+    sc = sa.scenario(m, base, None, "labour", "rhs", 700)
+    assert sc.in_range is None and sc.dz_actual == pytest.approx(35)
+    assert sa.default_delta_range(m, None, "labour", "rhs")
+
+
+def test_loesungsraum_negative_untergrenzen():
+    from lp_model import Constraint, LPModel, Variable
+    m = LPModel("neg", "max", [Variable("x", 1.0, low=-5), Variable("y", 1.0, low=-3)],
+                [Constraint("C", {"x": 1, "y": 1}, "<=", 2)])
+    base = solve(m)
+    view, bounded = viz._view([m], [base])
+    assert view[0] <= -5 and view[2] <= -3 and not bounded is False
+    poly = viz.feasible_polygon(m, view)
+    assert poly[:, 0].min() == pytest.approx(-5) and poly[:, 1].min() == pytest.approx(-3)
+    assert viz.feasible_region_plot(m, base).data
+
+
+def test_loesungsraum_unbeschraenkt_wird_markiert():
+    from lp_model import Constraint, LPModel, Variable
+    m = LPModel("unb", "min", [Variable("x", 1.0), Variable("y", 1.0)],
+                [Constraint("C", {"x": 1, "y": 2}, ">=", 4)])
+    base = solve(m)
+    _, bounded = viz._view([m], [base])
+    assert bounded is False
+    fig = viz.feasible_region_plot(m, base)
+    assert any("unbeschränkt" in (a.text or "") for a in fig.layout.annotations)

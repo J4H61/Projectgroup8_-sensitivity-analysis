@@ -41,10 +41,11 @@ Fertig und getestet: Optimizer, Validierung, Intervalle, Szenario, Kurve, eine l
 Referenztests (Schokoladenbeispiel, Übung 8.1, HA 8 P3).
 
 Offen:
-- [ ] Schokoladenmodell mit der Vorlesungsfolie abgleichen (`datasets/schokolade.json` ist aus der Ergebnistabelle rekonstruiert)
+- [x] Schokoladenmodell mit der Vorlesungsfolie abgeglichen
 - [ ] 3 bis 5 IndustryOR-Probleme als JSON formulieren und gegen `en_answer` testen
-- [ ] UI-Feinschliff (z. B. Δ zusätzlich als Zahlenfeld, Szenario-Polygon dezenter, mehrere Änderungen gleichzeitig)
-- [ ] Hinweis bei entarteten Lösungen
+- [x] Δ zusätzlich als Zahlenfeld, Schattenpreise/Slack auch fürs Szenario, Zielwert-Grafik, Kurve gecacht
+- [x] Hinweis bei degenerierten Lösungen
+- [ ] Mehrere Parameter gleichzeitig ändern (optional)
 - [ ] Präsentation und Demo-Szenarien
 
 ## Hinweise

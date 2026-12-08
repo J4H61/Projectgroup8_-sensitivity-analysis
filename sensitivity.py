@@ -100,18 +100,48 @@ class Scenario:
     error: str | None           # Erklärung, falls nicht lösbar
     dz_actual: float | None     # tatsächliche Änderung (neu gelöst)
     dz_predicted: float         # Prognose aus der Sensitivitätsanalyse
-    in_range: bool              # Δ innerhalb des Gültigkeitsintervalls?
+    in_range: bool | None       # Δ innerhalb des Gültigkeitsintervalls? None = Intervall unbekannt
     dx: dict[str, float]        # Änderung der Variablenwerte
 
+    @property
+    def prediction_matches(self) -> bool | None:
+        """Stimmt die Prognose mit dem neu gelösten Ergebnis überein (relative Toleranz)?"""
+        if self.dz_actual is None:
+            return None
+        return abs(self.dz_actual - self.dz_predicted) <= 1e-6 * (1 + abs(self.dz_actual))
 
-def scenario(m: LPModel, base: Solution, rng: Ranges, target: str, kind: str, delta: float) -> Scenario:
+
+def is_degenerate(m: LPModel, base: Solution, tol: float = 1e-7) -> bool:
+    """Primal degeneriert: mehr aktive Restriktionen (bindende Constraints + Variablen an Schranken)
+    als Variablen. Dann sind Schattenpreise nur einseitig gültig und die Intervalle können täuschen."""
+    active = sum(1 for c in m.constraints if abs(base.slack[c.name]) <= tol)
+    for v in m.variables:
+        x = base.values[v.name]
+        active += abs(x - v.low) <= tol or (v.up is not None and abs(x - v.up) <= tol)
+    return active > len(m.variables)
+
+
+def in_interval(m: LPModel, rng: Ranges | None, target: str, kind: str, delta: float) -> bool | None:
+    if rng is None:
+        return None
     value = current_value(m, target, kind) + delta
-    if kind == "rhs":
-        predicted = base.shadow_prices[target] * delta
-        in_range = rng.rhs_lo[target] - 1e-9 <= value <= rng.rhs_hi[target] + 1e-9
-    else:
-        predicted = base.values[target] * delta
-        in_range = rng.cost_lo[target] - 1e-9 <= value <= rng.cost_hi[target] + 1e-9
+    lo, hi = interval(rng, target, kind)
+    return lo - 1e-9 <= value <= hi + 1e-9
+
+
+def interval(rng: Ranges, target: str, kind: str) -> tuple[float, float]:
+    return (rng.rhs_lo[target], rng.rhs_hi[target]) if kind == "rhs" else (rng.cost_lo[target], rng.cost_hi[target])
+
+
+def scenario(m: LPModel, base: Solution, rng: Ranges | None, target: str, kind: str, delta: float) -> Scenario:
+    """Wendet Δ an, löst neu und vergleicht mit der Prognose.
+
+    Prognose: Schattenpreis × Δ (rechte Seite) bzw. x_j* × Δ (Zielkoeffizient). Sie ist innerhalb des
+    Gültigkeitsintervalls exakt. Außerhalb ist sie nicht mehr garantiert, kann aber zufällig noch stimmen
+    (z. B. bei Degeneration oder mehreren optimalen Lösungen). Deshalb wird immer zusätzlich neu gelöst.
+    """
+    predicted = (base.shadow_prices[target] if kind == "rhs" else base.values[target]) * delta
+    in_range = in_interval(m, rng, target, kind, delta)
     try:
         new = solve(apply_delta(m, target, kind, delta), check=False)
     except SolveError as e:
@@ -141,11 +171,11 @@ def curve(m: LPModel, target: str, kind: str, deltas) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def default_delta_range(m: LPModel, rng: Ranges, target: str, kind: str) -> tuple[float, float]:
+def default_delta_range(m: LPModel, rng: Ranges | None, target: str, kind: str) -> tuple[float, float]:
     """Sinnvoller Reglerbereich: etwas über beide Intervallgrenzen hinaus."""
     v = current_value(m, target, kind)
-    lo, hi = (rng.rhs_lo[target], rng.rhs_hi[target]) if kind == "rhs" else (rng.cost_lo[target], rng.cost_hi[target])
     span = max(abs(v), 1.0)
+    lo, hi = interval(rng, target, kind) if rng is not None else (-math.inf, math.inf)
     lo_d = (lo - v) if math.isfinite(lo) else -span
     hi_d = (hi - v) if math.isfinite(hi) else span
     pad = 0.5 * max(hi_d - lo_d, span * 0.2)
