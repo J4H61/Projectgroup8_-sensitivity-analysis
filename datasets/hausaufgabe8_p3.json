@@ -1,0 +1,15 @@
+{
+  "name": "Hausaufgabe 8 P3",
+  "description": "Aus HA 8 P3: max 5000 b + 1500 c.",
+  "sense": "max",
+  "variables": [
+    {"name": "b", "obj_coef": 5000},
+    {"name": "c", "obj_coef": 1500}
+  ],
+  "constraints": [
+    {"name": "C1", "coefs": {"b": 1, "c": 0.5}, "sense": "<=", "rhs": 100},
+    {"name": "C2", "coefs": {"b": 20, "c": 5}, "sense": "<=", "rhs": 1300},
+    {"name": "C3", "coefs": {"b": 1}, "sense": "<=", "rhs": 50},
+    {"name": "C4", "coefs": {"c": 1}, "sense": "<=", "rhs": 160}
+  ]
+}

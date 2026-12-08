@@ -1,0 +1,14 @@
+{
+  "name": "Schokolade P1",
+  "description": "Rekonstruiert aus der Tabelle im Teamplan (bitte mit der Vorlesungsfolie abgleichen): weiße Schokolade 0,10 € Gewinn und 0,5 h je Stück, max. 5.000 Stück; dunkle Schokolade 0,05 € Gewinn und 1 h je Stück, max. 2.000 Stück; 3.200 Arbeitsstunden.",
+  "sense": "max",
+  "variables": [
+    {"name": "white", "obj_coef": 0.10},
+    {"name": "dark", "obj_coef": 0.05}
+  ],
+  "constraints": [
+    {"name": "labour", "coefs": {"white": 0.5, "dark": 1}, "sense": "<=", "rhs": 3200},
+    {"name": "demand_white", "coefs": {"white": 1}, "sense": "<=", "rhs": 5000},
+    {"name": "demand_dark", "coefs": {"dark": 1}, "sense": "<=", "rhs": 2000}
+  ]
+}

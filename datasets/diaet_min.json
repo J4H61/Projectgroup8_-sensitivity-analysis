@@ -1,0 +1,15 @@
+{
+  "name": "Diät (Minimierung, 3 Variablen)",
+  "description": "Kleines Kostenminimierungs-Beispiel mit >=-Constraints zum Testen von min und mehr als 2 Variablen.",
+  "sense": "min",
+  "variables": [
+    {"name": "hafer", "obj_coef": 0.6},
+    {"name": "milch", "obj_coef": 0.9},
+    {"name": "ei", "obj_coef": 1.2}
+  ],
+  "constraints": [
+    {"name": "protein", "coefs": {"hafer": 4, "milch": 8, "ei": 12}, "sense": ">=", "rhs": 60},
+    {"name": "energie", "coefs": {"hafer": 380, "milch": 160, "ei": 150}, "sense": ">=", "rhs": 2000},
+    {"name": "fett_max", "coefs": {"hafer": 7, "milch": 9, "ei": 10}, "sense": "<=", "rhs": 70}
+  ]
+}
